@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "STM32H743: Debug (ST-Link)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "servertype": "openocd",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/debug/firmware.elf",
+      "device": "STM32H743VI",
+      "configFiles": ["${workspaceFolder}/openocd.cfg"],
+      "runToEntryPoint": "main",
+      "preLaunchTask": "build debug"
+    }
+  ]
+}

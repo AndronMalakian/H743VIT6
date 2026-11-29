@@ -1,0 +1,5 @@
+/build/
+/CMakeUserPresets.json
+/backups/
+*.swp
+__pycache__/

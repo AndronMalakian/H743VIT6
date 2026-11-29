@@ -1,0 +1,38 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "STM32H743 Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "release",
+      "displayName": "STM32H743 Release",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "external",
+      "displayName": "STM32H743 WeAct ST7735 1.8-inch",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/external",
+      "cacheVariables": { "LCD_EXTERNAL": true }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "external", "configurePreset": "external" },
+    { "name": "flash-external", "configurePreset": "external", "targets": ["flash"] },
+    { "name": "flash", "configurePreset": "debug", "targets": ["flash"] },
+    { "name": "flash-release", "configurePreset": "release", "targets": ["flash"] },
+    { "name": "debug-server", "configurePreset": "debug", "targets": ["debug-server"] },
+    { "name": "gdb", "configurePreset": "debug", "targets": ["debug"] }
+  ]
+}
