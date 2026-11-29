@@ -3,7 +3,7 @@ from functools import lru_cache
 import math
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from video_link import HEIGHT, WIDTH
 
@@ -13,7 +13,9 @@ LIFT_START_RPM = 1500
 LIFT_END_RPM = 7500
 BOUNCE_TRIGGER_RPM = 7200
 BOUNCE_RESET_RPM = 6450
-BOUNCE_SECONDS = 0.46
+BOUNCE_KEYFRAMES = ((0, 0), (0.045, -0.75), (0.155, 4.25),
+                    (0.32, -0.75), (0.50, 0))
+BOUNCE_SECONDS = BOUNCE_KEYFRAMES[-1][0]
 IDLE_RPM = 900
 
 SPRITE_PATH = Path(__file__).with_name("assets") / "tachometer-poses.png"
@@ -49,9 +51,13 @@ class RpmMotion:
 
     @property
     def top_bounce(self):
-        """Damped movement of the top in supersampled pixels."""
-        phase = self.bounce_elapsed / BOUNCE_SECONDS
-        return round(6.8 * SCALE * math.sin(math.tau * phase) * (1 - phase) ** 2)
+        """Tension, release, and settling of the fabric in supersampled pixels."""
+        for (start, before), (end, after) in zip(BOUNCE_KEYFRAMES, BOUNCE_KEYFRAMES[1:]):
+            if self.bounce_elapsed < end:
+                progress = (self.bounce_elapsed - start) / (end - start)
+                eased = progress * progress * (3 - 2 * progress)
+                return round((before + (after - before) * eased) * SCALE)
+        return 0
 
 
 def demo_rpm(seconds):
@@ -109,7 +115,7 @@ def _load_poses(path):
     for cell in cells:
         # Use one origin and scale so the head and shoulders stay in place.
         pose = cell.crop(shared)
-        pose.thumbnail((34 * SCALE, 47 * SCALE), Image.Resampling.LANCZOS)
+        pose.thumbnail((37 * SCALE, 52 * SCALE), Image.Resampling.LANCZOS)
         poses.append(pose.convert("RGBa"))
     # Reuse one head across poses to keep the outline of the hair stationary.
     head = poses[0].crop((0, 0, poses[0].width, round(poses[0].height * 0.32)))
@@ -146,6 +152,16 @@ def _deform_top(character, bounce):
                                    Image.Resampling.BICUBIC), (left, top))
 
 
+@lru_cache(maxsize=32)
+def _soft_blur_mask(size, displacement):
+    width, height = size
+    center_y = 0.55 * height + 0.65 * displacement
+    mask = Image.new("L", size)
+    ImageDraw.Draw(mask).ellipse((0.33 * width, center_y - 3.5 * SCALE,
+                                 0.67 * width, center_y + 3.5 * SCALE), fill=255)
+    return mask.filter(ImageFilter.GaussianBlur(1.1 * SCALE))
+
+
 class TachometerFace:
     def __init__(self, sprite_path=SPRITE_PATH):
         self.poses = _load_poses(sprite_path)
@@ -173,7 +189,7 @@ class TachometerFace:
         draw.text(_box(90, 27), "RPM", fill="#a6b8c6", font=_font(7), anchor="lt")
         return image
 
-    def render(self, rpm, top_bounce=0):
+    def render(self, rpm, top_bounce=0, soft_blur=False):
         rpm = min(MAX_RPM, max(0, rpm))
         fraction = (rpm - LIFT_START_RPM) / (LIFT_END_RPM - LIFT_START_RPM)
         position = min(1, max(0, fraction)) * (len(self.poses) - 1)
@@ -190,7 +206,13 @@ class TachometerFace:
         character = pose.convert("RGBA")
         if top_bounce:
             _deform_top(character, top_bounce)
-        image.alpha_composite(character, (CENTER_X * SCALE - pose.width // 2, 15 * SCALE))
+        if soft_blur and position > 5:
+            mask = _soft_blur_mask(character.size, top_bounce)
+            opacity = min(1, (position - 5) / 1.25)
+            if opacity < 1:
+                mask = mask.point(lambda alpha: round(alpha * opacity))
+            character.paste(character.filter(ImageFilter.GaussianBlur(1.6 * SCALE)), mask=mask)
+        image.alpha_composite(character, (CENTER_X * SCALE - pose.width // 2, 14 * SCALE))
         draw = ImageDraw.Draw(image)
         angle = _angle(rpm)
         color = RED if rpm >= REDLINE_RPM else AMBER

@@ -118,6 +118,10 @@ class Tachometer(Gtk.Application):
         self.auto = Gtk.ToggleButton(label="Автопрогон")
         self.auto.connect("toggled", self.toggle_demo)
         actions.append(self.auto)
+        self.soft_blur = Gtk.CheckButton(label="Размытие")
+        self.soft_blur.set_tooltip_text("Мягкое размытие в области топа")
+        self.soft_blur.set_active(True)
+        actions.append(self.soft_blur)
         self.status = Gtk.Label(xalign=0, hexpand=True, wrap=True, max_width_chars=44)
         self.status.add_css_class("status")
         actions.append(self.status)
@@ -166,7 +170,7 @@ class Tachometer(Gtk.Application):
         rpm = self.motion.advance(target, now - self.last_tick)
         self.last_tick = now
         self.target_label.set_label(f"{target:,.0f}".replace(",", " ") + " об/мин")
-        state = rpm, self.motion.top_bounce
+        state = rpm, self.motion.top_bounce, self.soft_blur.get_active()
         if state != self.preview_state:
             self.preview_state = state
             self.payload, realized = quantize(self.face.render(*state).tobytes())
