@@ -1,8 +1,6 @@
 #include "usb_video.h"
 #include "board.h"
 #include "frame_pacer.h"
-#include "graphics.h"
-#include "mcu_temperature.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -19,9 +17,8 @@
 
 enum {
     USB_OUT = 0x01, USB_IN = 0x81, USB_NOTIFY = 0x82, USB_PACKET = 64,
-    FRAME_MAGIC = 0x31563348, /* H3V1 */
     STATUS_MAGIC = 0x31533348, /* H3S1 */
-    VIDEO_WIDTH = 160, VIDEO_HEIGHT = 80,
+    VIDEO_WIDTH = 160, VIDEO_HEIGHT = 80, NATIVE_HEIGHT = 128,
     VIDEO_PIXELS = VIDEO_WIDTH * VIDEO_HEIGHT,
     PALETTE_BYTES = 256 * 2, FRAME_BYTES = PALETTE_BYTES + VIDEO_PIXELS,
     HEADER_BYTES = 20, SLOT_COUNT = 6, START_QUEUE = 3, STREAM_TIMEOUT_MS = 500
@@ -29,6 +26,8 @@ enum {
 
 struct video_frame {
     uint32_t generation, sequence, checksum, fps;
+    uint16_t size;
+    bool native;
     uint8_t data[FRAME_BYTES];
 };
 static struct video_frame frames[SLOT_COUNT];
@@ -41,7 +40,7 @@ static struct _usbd_device fs_device;
  */
 static atomic_uint write_slot, read_slot, generation, last_frame_ms, connected, eof;
 static atomic_uint received, shown, dropped, corrupt, underruns, last_sequence;
-static unsigned header_count, payload_count;
+static unsigned header_count, payload_count, payload_size;
 static uint8_t header[HEADER_BYTES];
 static bool discard_payload;
 static uint32_t status_ms;
@@ -79,10 +78,11 @@ static void receive_packet(usbd_device *dev, uint8_t ep)
     unsigned pos = 0;
     while (pos < length) {
         if (header_count < HEADER_BYTES) {
-            static const uint8_t magic[] = {'H', '3', 'V', '1'};
+            static const uint8_t prefix[] = {'H', '3', 'V'};
             const uint8_t byte = packet[pos++];
-            if (header_count < sizeof(magic) && byte != magic[header_count]) {
-                header_count = byte == magic[0] ? 1U : 0U;
+            if ((header_count < sizeof(prefix) && byte != prefix[header_count]) ||
+                (header_count == sizeof(prefix) && byte != '1' && byte != '2')) {
+                header_count = byte == prefix[0] ? 1U : 0U;
                 if (header_count) { header[0] = byte; }
                 continue;
             }
@@ -90,18 +90,27 @@ static void receive_packet(usbd_device *dev, uint8_t ep)
             if (header_count < HEADER_BYTES) { continue; }
             const uint32_t fps = read_le32(header + 16);
             const uint32_t size = read_le32(header + 4);
+            const bool native = header[3] == '2';
             if (size == 0 && fps == 0 && read_le32(header + 12) == 0) {
                 atomic_store(&eof, 1);
                 atomic_store(&last_frame_ms, board_millis());
                 header_count = 0;
                 continue;
             }
-            if (size != FRAME_BYTES || (fps != 30 && fps != 60)) {
+            bool valid_size = !native && size == FRAME_BYTES;
+#ifdef LCD_EXTERNAL
+            if (native) {
+                valid_size = size >= PALETTE_BYTES + 2 && size <= FRAME_BYTES &&
+                             (LCD_SPI_MHZ >= 30 || fps == 30);
+            }
+#endif
+            if (!valid_size || (fps != 30 && fps != 60)) {
                 atomic_fetch_add(&corrupt, 1);
                 header_count = 0;
                 continue;
             }
             atomic_store(&eof, 0);
+            payload_size = size;
             const unsigned slot = atomic_load_explicit(&write_slot, memory_order_relaxed);
             discard_payload = (slot + 1U) % SLOT_COUNT ==
                               atomic_load_explicit(&read_slot, memory_order_acquire);
@@ -110,10 +119,12 @@ static void receive_packet(usbd_device *dev, uint8_t ep)
                 frames[slot].sequence = read_le32(header + 8);
                 frames[slot].checksum = read_le32(header + 12);
                 frames[slot].fps = fps;
+                frames[slot].size = size;
+                frames[slot].native = native;
             }
         }
 
-        const unsigned remaining = FRAME_BYTES - payload_count;
+        const unsigned remaining = payload_size - payload_count;
         const unsigned available = length - pos;
         const unsigned count = remaining < available ? remaining : available;
         const unsigned slot = atomic_load_explicit(&write_slot, memory_order_relaxed);
@@ -122,7 +133,7 @@ static void receive_packet(usbd_device *dev, uint8_t ep)
         }
         payload_count += count;
         pos += count;
-        if (payload_count == FRAME_BYTES) {
+        if (payload_count == payload_size) {
             atomic_fetch_add(&received, 1);
             atomic_store(&last_frame_ms, board_millis());
             if (discard_payload) {
@@ -256,7 +267,14 @@ static const struct usb_config_descriptor config_desc = {
     .bmAttributes = 0x80, .bMaxPower = 125, .interface = interfaces
 };
 
-static const char *const strings[] = {"WeAct H743 project", "H743 Video Display", "H743-VIDEO"};
+#if defined(LCD_EXTERNAL) && LCD_SPI_MHZ >= 30
+#define USB_DISPLAY_NAME "H743 Video Display 160x128/60"
+#elif defined(LCD_EXTERNAL)
+#define USB_DISPLAY_NAME "H743 Video Display 160x128/30"
+#else
+#define USB_DISPLAY_NAME "H743 Video Display"
+#endif
+static const char *const strings[] = {"WeAct H743 project", USB_DISPLAY_NAME, "H743-VIDEO"};
 
 #define FS(reg) MMIO32(USB2_OTG_FS_BASE + (reg))
 #define FS_RX_WORDS 128U
@@ -382,7 +400,7 @@ bool usb_video_ready(void)
 static bool decode(const struct video_frame *frame, uint16_t *pixels)
 {
     uint32_t crc = UINT32_MAX;
-    for (unsigned i = 0; i < FRAME_BYTES; ++i) {
+    for (unsigned i = 0; i < frame->size; ++i) {
         crc = (crc >> 8) ^ crc_table[(crc ^ frame->data[i]) & 255U];
     }
     if (~crc != frame->checksum) { return false; }
@@ -390,47 +408,41 @@ static bool decode(const struct video_frame *frame, uint16_t *pixels)
     for (unsigned i = 0; i < 256; ++i) {
         palette[i] = (uint16_t)(frame->data[i * 2U] | ((uint16_t)frame->data[i * 2U + 1U] << 8));
     }
-    for (unsigned i = 0; i < VIDEO_PIXELS; ++i) {
-        pixels[i] = palette[frame->data[PALETTE_BYTES + i]];
+    const uint8_t *input = frame->data + PALETTE_BYTES;
+    if (!frame->native) {
+        for (unsigned i = 0; i < VIDEO_PIXELS; ++i) {
+            pixels[i] = palette[input[i]];
+        }
+        return true;
     }
-    return true;
-}
-
-static void draw_temperature(uint16_t *pixels)
-{
-    static uint32_t last_sample_ms;
-    static bool sampled;
-    static char label[] = "MCU --- C";
-    const uint32_t now = board_millis();
-    if (!sampled || now - last_sample_ms >= 1000U) {
-        sampled = true;
-        last_sample_ms = now;
-        int celsius;
-        if (!mcu_temperature_read(&celsius) || celsius < -99 || celsius > 999) {
-            memcpy(label + 4, "---", 3);
+    /* H3V2 uses 1–128 palette indices per block. The high bit marks a run. */
+    const uint8_t *end = frame->data + frame->size;
+    unsigned remaining = VIDEO_WIDTH * NATIVE_HEIGHT;
+    while (input < end) {
+        const uint8_t control = *input++;
+        const unsigned count = (control & 127U) + 1U;
+        if (count > remaining) { return false; }
+        remaining -= count;
+        if ((control & 128U) != 0U) {
+            if (input == end) { return false; }
+            const uint16_t pixel = palette[*input++];
+            for (unsigned i = 0; i < count; ++i) { *pixels++ = pixel; }
         } else {
-            const unsigned magnitude = (unsigned)(celsius < 0 ? -celsius : celsius);
-            label[4] = celsius < 0 ? '-' : magnitude >= 100 ? '0' + magnitude / 100U : ' ';
-            label[5] = magnitude >= 10 ? '0' + magnitude / 10U % 10U : ' ';
-            label[6] = '0' + magnitude % 10U;
+            if ((unsigned)(end - input) < count) { return false; }
+            for (unsigned i = 0; i < count; ++i) { *pixels++ = palette[*input++]; }
         }
     }
-    canvas_t canvas = {.pixels = pixels};
-    graphics_rect(&canvas, VIDEO_WIDTH - 60, 2, 58, 11, rgb565(4, 7, 17));
-    graphics_text(&canvas, VIDEO_WIDTH - 58, 4, label, rgb565(235, 245, 250));
+    return remaining == 0U;
 }
 
 bool usb_video_play(uint16_t buffer[DISPLAY_PIXELS])
 {
     const unsigned screen_width = display_width(), screen_height = display_height();
-    if (screen_width < VIDEO_WIDTH || screen_height < VIDEO_HEIGHT) { return false; }
-    const unsigned x = (screen_width - VIDEO_WIDTH) / 2U;
+    if (screen_width != VIDEO_WIDTH || screen_height < VIDEO_HEIGHT) { return false; }
     const unsigned y = (screen_height - VIDEO_HEIGHT) / 2U;
-    if (screen_width != VIDEO_WIDTH || screen_height != VIDEO_HEIGHT) {
-        /* Clear the margins once. Only the packed video rectangle uses SPI per frame. */
-        memset(buffer, 0, DISPLAY_PIXELS * sizeof(*buffer));
-        if (!display_present_async(buffer) || !display_wait()) { return false; }
-    }
+    const unsigned bottom = y + VIDEO_HEIGHT;
+    const unsigned bottom_height = screen_height - bottom;
+    bool margins_clear = bottom_height == 0U;
     frame_pacer_t pacer;
     const unsigned stream = atomic_load(&generation);
     const unsigned first = atomic_load_explicit(&read_slot, memory_order_relaxed);
@@ -457,15 +469,29 @@ bool usb_video_play(uint16_t buffer[DISPLAY_PIXELS])
         const struct video_frame *frame = &frames[slot];
         if (frame->generation != stream) { break; }
         const unsigned sequence = frame->sequence;
-        const bool valid = decode(frame, buffer);
+        const bool native = frame->native;
+        const bool valid = (!native || screen_height == NATIVE_HEIGHT) && decode(frame, buffer);
         release_frame(slot);
         if (!valid) {
             atomic_fetch_add(&corrupt, 1);
             continue;
         }
-        draw_temperature(buffer);
+        if (!native && !margins_clear) {
+            /* Use the part of the DMA buffer beyond the packed video image. */
+            uint16_t *const margin = buffer + VIDEO_PIXELS;
+            memset(margin, 0, VIDEO_WIDTH * bottom_height * sizeof(*margin));
+            if ((y != 0U && !display_present_region_async(0, 0, VIDEO_WIDTH, y, margin)) ||
+                !display_present_region_async(0, bottom, VIDEO_WIDTH, bottom_height, margin) ||
+                !display_wait()) {
+                return false;
+            }
+            margins_clear = true;
+        } else if (native) {
+            margins_clear = false;
+        }
         if (stream != atomic_load(&generation)) { break; }
-        if (!display_present_region_async(x, y, VIDEO_WIDTH, VIDEO_HEIGHT, buffer) ||
+        if (!display_present_region_async(0, native ? 0U : y, VIDEO_WIDTH,
+                                          native ? NATIVE_HEIGHT : VIDEO_HEIGHT, buffer) ||
             !display_wait()) {
             return false;
         }

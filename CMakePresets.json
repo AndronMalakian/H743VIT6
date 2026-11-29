@@ -23,6 +23,20 @@
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/external",
       "cacheVariables": { "LCD_EXTERNAL": true }
+    },
+    {
+      "name": "external-blue",
+      "displayName": "STM32H743 blue ST7735S 1.8-inch",
+      "inherits": "external",
+      "binaryDir": "${sourceDir}/build/external-blue",
+      "cacheVariables": { "LCD_EXTERNAL_BL_ACTIVE_HIGH": true }
+    },
+    {
+      "name": "external-blue-rgb666",
+      "displayName": "STM32H743 blue ST7735S RGB666",
+      "inherits": "external-blue",
+      "binaryDir": "${sourceDir}/build/external-blue-rgb666",
+      "cacheVariables": { "LCD_TACHOMETER_RGB666": true, "LCD_SPI_MHZ": "60", "ANIMATION_FPS": "0" }
     }
   ],
   "buildPresets": [
@@ -30,6 +44,9 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "external", "configurePreset": "external" },
     { "name": "flash-external", "configurePreset": "external", "targets": ["flash"] },
+    { "name": "external-blue", "configurePreset": "external-blue" },
+    { "name": "flash-external-blue", "configurePreset": "external-blue", "targets": ["flash"] },
+    { "name": "external-blue-rgb666", "configurePreset": "external-blue-rgb666" },
     { "name": "flash", "configurePreset": "debug", "targets": ["flash"] },
     { "name": "flash-release", "configurePreset": "release", "targets": ["flash"] },
     { "name": "debug-server", "configurePreset": "debug", "targets": ["debug-server"] },

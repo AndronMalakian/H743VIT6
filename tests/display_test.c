@@ -21,6 +21,9 @@ static bool transfer_pending;
 static bool backlight;
 static const uint16_t *sent_pixels;
 static unsigned sent_count;
+#ifdef LCD_EXTERNAL
+static const void *sent_bytes;
+#endif
 
 void lcd_bus_init(void) {}
 void lcd_bus_backlight(bool enabled) { backlight = enabled; }
@@ -59,6 +62,17 @@ bool lcd_bus_pixels_async(const uint16_t *pixels, uint16_t count)
     transfer_pending = true;
     return true;
 }
+
+#ifdef LCD_EXTERNAL
+bool lcd_bus_pixel_bytes_async(const void *pixels, uint16_t count)
+{
+    if (fail_pixels) { return false; }
+    sent_bytes = pixels;
+    sent_count = count;
+    transfer_pending = true;
+    return true;
+}
+#endif
 
 bool lcd_bus_wait(void)
 {
@@ -144,6 +158,27 @@ int main(void)
            commands[1].data[3] == landscape_y_offset + video_y + 79);
     assert(command_count == 3 && transfer_pending && sent_count == 160 * 80);
     assert(display_wait());
+
+#ifdef LCD_EXTERNAL
+    static display_rgb666_t rgb666[DISPLAY_PIXELS];
+    command_count = 0;
+    assert(display_present_rgb666_async(rgb666));
+    assert(command_count == 4 && commands[0].command == 0x3a && commands[0].data[0] == 0x06);
+    assert(transfer_pending && sent_bytes == rgb666 && sent_count == 3 * DISPLAY_PIXELS);
+
+    command_count = 0;
+    assert(display_present_rgb666_async(rgb666));
+    assert(command_count == 3 && commands[0].command == 0x2a);
+
+    command_count = 0;
+    fail_next_command = true;
+    assert(!display_present_async(pixels));
+    assert(command_count == 0);
+    assert(display_present_async(pixels));
+    assert(command_count == 4 && commands[0].command == 0x3a && commands[0].data[0] == 0x05);
+    assert(transfer_pending && sent_pixels == pixels && sent_count == DISPLAY_PIXELS);
+    assert(display_wait());
+#endif
 
     assert(display_set_orientation(DISPLAY_ORIENTATION_90));
     fail_next_command = true;

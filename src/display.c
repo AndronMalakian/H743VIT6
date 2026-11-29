@@ -33,6 +33,16 @@ static display_orientation_t current_orientation = DISPLAY_ORIENTATION_0;
 #else
 static display_orientation_t current_orientation = DISPLAY_ORIENTATION_180;
 #endif
+enum { FORMAT_RGB565 = 0x05, FORMAT_RGB666 = 0x06 };
+static uint8_t pixel_format;
+
+static bool set_pixel_format(uint8_t format)
+{
+    if (pixel_format == format) { return true; }
+    if (!lcd_bus_command(0x3a, &format, 1)) { return false; }
+    pixel_format = format;
+    return true;
+}
 
 void display_backlight(bool enabled)
 {
@@ -68,6 +78,7 @@ unsigned display_height(void)
 
 bool display_init(void)
 {
+    pixel_format = 0;
     lcd_bus_init();
     display_backlight(false);
     if (!lcd_bus_command(0x01, NULL, 0)) { /* Software reset. */
@@ -99,7 +110,7 @@ bool display_init(void)
                     0x29, 0x25, 0x2b, 0x39, 0x00, 0x01, 0x03, 0x10}},
         {0xe1, 16, {0x03, 0x1d, 0x07, 0x06, 0x2e, 0x2c, 0x29, 0x2d,
                     0x2e, 0x2e, 0x37, 0x3f, 0x00, 0x00, 0x02, 0x10}},
-        {0x3a, 1, {0x05}}, /* 16-bit RGB565. */
+        {0x3a, 1, {FORMAT_RGB565}},
 #ifdef LCD_EXTERNAL
         {0x20, 0, {0}},    /* Inversion off. */
 #else
@@ -113,6 +124,7 @@ bool display_init(void)
             return false;
         }
     }
+    pixel_format = FORMAT_RGB565;
     if (!display_set_orientation(current_orientation)) {
         return false;
     }
@@ -133,7 +145,8 @@ static bool set_window(unsigned x, unsigned y, unsigned width, unsigned height)
 
 bool display_present(const uint16_t pixels[DISPLAY_PIXELS])
 {
-    return pixels != NULL && set_window(0, 0, display_width(), display_height()) &&
+    return pixels != NULL && set_pixel_format(FORMAT_RGB565) &&
+           set_window(0, 0, display_width(), display_height()) &&
            lcd_bus_pixels(pixels, DISPLAY_PIXELS);
 }
 
@@ -141,6 +154,17 @@ bool display_present_async(const uint16_t pixels[DISPLAY_PIXELS])
 {
     return display_present_region_async(0, 0, display_width(), display_height(), pixels);
 }
+
+#ifdef LCD_EXTERNAL
+bool display_present_rgb666_async(const display_rgb666_t pixels[DISPLAY_PIXELS])
+{
+    _Static_assert(sizeof(display_rgb666_t) == 3U, "RGB666 must be packed");
+    _Static_assert(DISPLAY_PIXELS * sizeof(*pixels) <= UINT16_MAX, "SPI count must fit");
+    return pixels != NULL && set_pixel_format(FORMAT_RGB666) &&
+           set_window(0, 0, display_width(), display_height()) &&
+           lcd_bus_pixel_bytes_async(pixels, DISPLAY_PIXELS * sizeof(*pixels));
+}
+#endif
 
 bool display_present_region_async(unsigned x, unsigned y, unsigned width,
                                   unsigned height, const uint16_t *pixels)
@@ -151,7 +175,8 @@ bool display_present_region_async(unsigned x, unsigned y, unsigned width,
         x > screen_width - width || y > screen_height - height) {
         return false;
     }
-    return set_window(x, y, width, height) && lcd_bus_pixels_async(pixels, width * height);
+    return set_pixel_format(FORMAT_RGB565) && set_window(x, y, width, height) &&
+           lcd_bus_pixels_async(pixels, width * height);
 }
 
 bool display_wait(void)

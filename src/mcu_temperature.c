@@ -26,6 +26,8 @@
 #define ADC_ENABLE_TEMP    (1U << 23)
 #define ADC_CLOCK_MASK     (3U << 16)
 #define ADC_CLOCK_PER      (2U << 16)
+/* Offset and linearity calibration took about 84 ms at this ADC clock. */
+#define ADC_CALIBRATION_TIMEOUT_MS 200U
 
 #define TEMP_CAL_LOW       MMIO16(0x1ff1e820U)
 #define TEMP_CAL_HIGH      MMIO16(0x1ff1e840U)
@@ -47,6 +49,7 @@ static bool wait_adc(volatile uint32_t *reg, uint32_t mask, uint32_t value,
 
 void mcu_temperature_init(void)
 {
+    available = false;
     rcc_periph_clock_enable(RCC_ADC3);
     rcc_periph_reset_pulse(RST_ADC3);
     /* board_init leaves HSI at 64 MHz and per_ck sourced from HSI. */
@@ -55,16 +58,17 @@ void mcu_temperature_init(void)
     ADC3_CR = ADC_REGULATOR; /* Exit deep power-down. */
     board_delay_ms(2);
     ADC3_CR |= ADC_CALIBRATE | ADC_CAL_LINEARITY;
-    if (wait_adc(&ADC3_CR, ADC_CALIBRATE, 0, 25)) {
+    if (wait_adc(&ADC3_CR, ADC_CALIBRATE, 0, ADC_CALIBRATION_TIMEOUT_MS)) {
         board_delay_ms(2);
-        /* 16-bit single conversions (reset settings), 810.5 cycles per sample. */
-        ADC3_SMPR2 = (7U << 24) | (7U << 27);
-        ADC3_PCSEL = (1U << TEMP_CHANNEL) | (1U << VREF_CHANNEL);
         ADC3_ISR = ADC_READY;
         ADC3_CR |= ADC_ENABLE;
         available = wait_adc(&ADC3_ISR, ADC_READY, ADC_READY, 5);
     }
-    if (!available) {
+    if (available) {
+        /* 16-bit single conversions (reset settings), 810.5 cycles per sample. */
+        ADC3_SMPR2 = (7U << 24) | (7U << 27);
+        ADC3_PCSEL = (1U << TEMP_CHANNEL) | (1U << VREF_CHANNEL);
+    } else {
         rcc_periph_reset_pulse(RST_ADC3);
         rcc_periph_clock_disable(RCC_ADC3);
     }

@@ -1,9 +1,10 @@
-/* STM32H743VIT6: Flash, CPU-local DTCM, and DMA-accessible D2 SRAM1. */
+/* STM32H743VIT6: Flash, CPU-local DTCM, and D2 SRAM1/SRAM2. */
 MEMORY
 {
     rom (rx)  : ORIGIN = 0x08000000, LENGTH = 2048K
     ram (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
     dma_ram (rw) : ORIGIN = 0x30000000, LENGTH = 128K
+    sram2 (rw) : ORIGIN = 0x30020000, LENGTH = 128K
 }
 
 INCLUDE cortex-m-generic.ld
@@ -17,6 +18,9 @@ SECTIONS
         *(.framebuffers*)
         . = ALIGN(32);
     } >dma_ram
+    .sram2 (NOLOAD) : ALIGN(32) {
+        *(.sram2*)
+    } >sram2
 }
 
 /* Keep at least 4 KiB free for the stack. No heap is used by the example. */

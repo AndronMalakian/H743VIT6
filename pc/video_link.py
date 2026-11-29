@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 from queue import Empty, Full, Queue
+import re
 import shutil
 import struct
 import subprocess
@@ -17,8 +18,10 @@ from PIL import Image
 import serial
 from serial.tools.list_ports import comports
 
-WIDTH, HEIGHT = 160, 80
+WIDTH, HEIGHT, NATIVE_HEIGHT = 160, 80, 128
 PIXELS = WIDTH * HEIGHT
+PALETTE_BYTES = 512
+INDEX_RUN = re.compile(rb"(.)\1{2,}", re.DOTALL)
 FRAME = struct.Struct("<4sIIII")
 STATUS = struct.Struct("<4s8I")
 VID, PID = 0x1209, 0x0001
@@ -47,12 +50,13 @@ def ffmpeg_executable():
     return get_ffmpeg_exe()
 
 
-def quantize(raw):
+def quantize(raw, *, height=HEIGHT, dither=Image.Dither.FLOYDSTEINBERG, palette=None):
     """The preview uses the same quantized palette and indices as the LCD."""
-    image = Image.frombytes("RGB", (WIDTH, HEIGHT), raw)
-    # Build an adaptive palette, then apply spatial dithering against that palette.
-    palette = image.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
-    indexed = image.quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG)
+    image = Image.frombytes("RGB", (WIDTH, height), raw)
+    # Quantize against an adaptive palette. Video uses spatial dithering by default.
+    if palette is None:
+        palette = image.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+    indexed = image.quantize(palette=palette, dither=dither)
     colors = list(indexed.getpalette() or [])
     colors.extend([0] * (768 - len(colors)))
     rgb565 = [(colors[i] >> 3) << 11 | (colors[i + 1] >> 2) << 5 | colors[i + 2] >> 3
@@ -64,6 +68,33 @@ def quantize(raw):
     ))
     indexed.putpalette(realized_palette)
     return struct.pack("<256H", *rgb565) + indexed.tobytes(), indexed.convert("RGB").tobytes()
+
+
+def pack_native(payload):
+    """Pack full-screen palette indices into literal and repeated blocks."""
+    indices = payload[PALETTE_BYTES:]
+    if len(indices) != WIDTH * NATIVE_HEIGHT:
+        raise ValueError("Ожидался кадр 160×128.")
+    packed = bytearray(payload[:PALETTE_BYTES])
+
+    def literal(start, end):
+        for offset in range(start, end, 128):
+            chunk = indices[offset:min(offset + 128, end)]
+            packed.append(len(chunk) - 1)
+            packed.extend(chunk)
+
+    cursor = 0
+    for run in INDEX_RUN.finditer(indices):
+        literal(cursor, run.start())
+        value = indices[run.start()]
+        for offset in range(run.start(), run.end(), 128):
+            count = min(128, run.end() - offset)
+            packed.extend((0x80 | (count - 1), value))
+        cursor = run.end()
+    literal(cursor, len(indices))
+    if len(packed) > PALETTE_BYTES + PIXELS:
+        raise ValueError("Кадр 160×128 не помещается в буфер USB после сжатия.")
+    return bytes(packed)
 
 
 @dataclass
@@ -112,8 +143,9 @@ class Link:
             time.sleep(0.01)
         raise RuntimeError("Плата не ответила. Проверьте USB и прошивку H743 Video Display.")
 
-    def write(self, sequence, fps, payload):
-        packet = FRAME.pack(b"H3V1", len(payload), sequence, zlib.crc32(payload), fps) + payload
+    def write(self, sequence, fps, payload, *, native=False):
+        magic = b"H3V2" if native else b"H3V1"
+        packet = FRAME.pack(magic, len(payload), sequence, zlib.crc32(payload), fps) + payload
         if self.serial.write(packet) != len(packet):
             raise IOError("USB принял неполный кадр.")
         return self.poll()

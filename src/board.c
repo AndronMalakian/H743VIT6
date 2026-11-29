@@ -27,6 +27,10 @@ static void clock_setup(void)
         .hse_frequency = 25000000U,
         /* 25 / 5 * 192 = 960 MHz VCO, P /2 = 480 MHz, Q /20 = 48 MHz. */
         .pll1 = {.divm = 5, .divn = 192, .divp = 2, .divq = 20, .divr = 2},
+#if LCD_SPI_MHZ > 60
+        /* HSE /5, VCO at eight times SCK, PLL2Q /4, then SPI4 /2. */
+        .pll2 = {.divm = 5, .divn = LCD_SPI_MHZ * 8 / 5, .divq = 4},
+#endif
         .core_pre = 0,
         .hpre = RCC_D1CFGR_D1HPRE_DIV2,
         .ppre1 = RCC_D2CFGR_D2PPRE_DIV2,
@@ -67,6 +71,9 @@ void board_init(void)
     SCB_VTOR = 0x08000000U;
     clock_setup();
     rcc_periph_clock_enable(RCC_SRAM1);
+#ifdef LCD_TACHOMETER_RGB666
+    rcc_periph_clock_enable(RCC_SRAM2);
+#endif
 
     rcc_periph_clock_enable(RCC_GPIOE);
     /* WeAct user LED E3: PE3, active high. Set its latch before output mode. */

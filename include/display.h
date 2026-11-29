@@ -12,6 +12,11 @@
 #endif
 #define DISPLAY_PIXELS (DISPLAY_WIDTH * DISPLAY_HEIGHT)
 
+/* Three wire bytes per RGB666 pixel, with each channel in bits 7:2. */
+typedef struct {
+    uint8_t red, green, blue;
+} display_rgb666_t;
+
 typedef enum {
     DISPLAY_ORIENTATION_0,   /* Landscape. */
     DISPLAY_ORIENTATION_90,  /* Portrait, clockwise. */
@@ -40,6 +45,10 @@ bool display_present(const uint16_t pixels[DISPLAY_PIXELS]);
  * one; drawing into a second buffer can overlap the active transfer.
  */
 bool display_present_async(const uint16_t pixels[DISPLAY_PIXELS]);
+#ifdef LCD_EXTERNAL
+/* The same DMA buffer contract, using the ST7735S 18-bit pixel format. */
+bool display_present_rgb666_async(const display_rgb666_t pixels[DISPLAY_PIXELS]);
+#endif
 /* Same DMA contract. Supply width * height tightly packed pixels. */
 bool display_present_region_async(unsigned x, unsigned y, unsigned width,
                                   unsigned height, const uint16_t *pixels);

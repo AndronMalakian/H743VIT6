@@ -3,9 +3,9 @@ from functools import lru_cache
 import math
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from video_link import HEIGHT, WIDTH
+from video_link import HEIGHT, NATIVE_HEIGHT, WIDTH
 
 MAX_RPM = 9000
 REDLINE_RPM = 7000
@@ -17,13 +17,12 @@ BOUNCE_KEYFRAMES = ((0, 0), (0.045, -0.75), (0.155, 4.25),
                     (0.32, -0.75), (0.50, 0))
 BOUNCE_SECONDS = BOUNCE_KEYFRAMES[-1][0]
 IDLE_RPM = 900
+DEMO_SECONDS = 6
 
-SPRITE_PATH = Path(__file__).with_name("assets") / "tachometer-poses.png"
+SPRITE_PATH = Path(__file__).with_name("assets") / "tachometer-poses-crop-vneck.png"
 POSE_COLUMNS, POSE_ROWS = 4, 2
 SCALE = 4
-CENTER_X, CENTER_Y = 41, 40
-START_ANGLE, SWEEP_ANGLE = 137, 266
-AMBER, RED = "#ffb367", "#ff6857"
+AMBER, RED = "#ffc14d", "#ff5148"
 
 
 class RpmMotion:
@@ -62,13 +61,7 @@ class RpmMotion:
 
 def demo_rpm(seconds):
     # Raise and lower the revs smoothly through the entire pose range.
-    return round(IDLE_RPM + 7800 * (1 - math.cos(seconds * math.tau / 6.0)) / 2)
-
-
-def _point(radius, angle):
-    radians = math.radians(angle)
-    return ((CENTER_X + radius * math.cos(radians)) * SCALE,
-            (CENTER_Y + radius * math.sin(radians)) * SCALE)
+    return round(IDLE_RPM + 7800 * (1 - math.cos(seconds * math.tau / DEMO_SECONDS)) / 2)
 
 
 def _box(*bounds):
@@ -83,16 +76,7 @@ def _font(size):
         return ImageFont.load_default(size=size * SCALE)
 
 
-def _angle(rpm):
-    return START_ANGLE + SWEEP_ANGLE * rpm / MAX_RPM
-
-
-def _stroke(draw, radius, start, end, color, width):
-    draw.arc(_box(CENTER_X - radius, CENTER_Y - radius, CENTER_X + radius, CENTER_Y + radius),
-             start, end, fill=color, width=round(width * SCALE))
-
-
-def _load_poses(path):
+def _load_poses(path, pose_size):
     with Image.open(path) as source:
         sheet = source.convert("RGBA")
     cell_width = sheet.width / POSE_COLUMNS
@@ -114,8 +98,7 @@ def _load_poses(path):
     poses = []
     for cell in cells:
         # Use one origin and scale so the head and shoulders stay in place.
-        pose = cell.crop(shared)
-        pose.thumbnail((37 * SCALE, 52 * SCALE), Image.Resampling.LANCZOS)
+        pose = ImageOps.contain(cell.crop(shared), _box(*pose_size), Image.Resampling.LANCZOS)
         poses.append(pose.convert("RGBa"))
     # Reuse one head across poses to keep the outline of the hair stationary.
     head = poses[0].crop((0, 0, poses[0].width, round(poses[0].height * 0.32)))
@@ -127,12 +110,13 @@ def _load_poses(path):
 def _deform_top(character, bounce):
     """Move the fabric down and out, with fixed edges around the torso."""
     left = round(character.width * 0.20)
-    # Start below the orange shirt hem so only the visible top stretches.
+    # Keep the motion between the raised shirt and the crop top's lower band.
     top = round(character.height * 0.47)
-    patch = character.crop((left, top, character.width - left, round(character.height * 0.75)))
+    bottom = round(character.height * 0.66)
+    patch = character.crop((left, top, character.width - left, bottom))
     width, height = patch.size
     columns = (0, width // 5, width // 2, 4 * width // 5, width)
-    rows = (0, 2 * height // 5, 3 * height // 4, height)
+    rows = (0, height // 2, 3 * height // 4, height)
     stretch = bounce / (14 * SCALE)
     vertices = []
     for y, vertical in zip(rows, (0, 1, 0.75, 0)):
@@ -152,44 +136,66 @@ def _deform_top(character, bounce):
                                    Image.Resampling.BICUBIC), (left, top))
 
 
-@lru_cache(maxsize=32)
-def _soft_blur_mask(size, displacement):
-    width, height = size
-    center_y = 0.55 * height + 0.65 * displacement
-    mask = Image.new("L", size)
-    ImageDraw.Draw(mask).ellipse((0.33 * width, center_y - 3.5 * SCALE,
-                                 0.67 * width, center_y + 3.5 * SCALE), fill=255)
-    return mask.filter(ImageFilter.GaussianBlur(1.1 * SCALE))
-
-
 class TachometerFace:
-    def __init__(self, sprite_path=SPRITE_PATH):
-        self.poses = _load_poses(sprite_path)
+    def __init__(self, sprite_path=SPRITE_PATH, *, height=HEIGHT):
+        self.height = height
+        self.native = height == NATIVE_HEIGHT
+        self.radius = height // 2 - 3
+        self.center_x = WIDTH // 2
+        self.center_y = height // 2 + (1 if self.native else 0)
+        self.start_angle, self.sweep_angle = (128, 284) if self.native else (137, 266)
+        self.pose_size = (80, 108) if self.native else (37, 52)
+        self.poses = _load_poses(sprite_path, self.pose_size)
         self.background = self._background()
+        self.palette = self._animation_palette() if self.native else None
 
-    @staticmethod
-    def _background():
-        image = Image.new("RGBA", (WIDTH * SCALE, HEIGHT * SCALE), "#0b1118")
+    def _animation_palette(self):
+        # Quantize the whole RPM range together so the background keeps its color.
+        samples = range(0, MAX_RPM + 1, 750)
+        atlas = Image.new("RGB", (WIDTH, self.height * len(samples)))
+        for row, rpm in enumerate(samples):
+            atlas.paste(self.render(rpm), (0, row * self.height))
+        return atlas.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+
+    def _circle(self, radius):
+        return _box(self.center_x - radius, self.center_y - radius,
+                    self.center_x + radius, self.center_y + radius)
+
+    def _angle(self, rpm):
+        return self.start_angle + self.sweep_angle * rpm / MAX_RPM
+
+    def _point(self, radius, angle):
+        radians = math.radians(angle)
+        return _box(self.center_x + radius * math.cos(radians),
+                    self.center_y + radius * math.sin(radians))
+
+    def _stroke(self, draw, start, end, color, width):
+        draw.arc(self._circle(self.radius), start, end, fill=color, width=round(width * SCALE))
+
+    def _background(self):
+        image = Image.new("RGBA", (WIDTH * SCALE, self.height * SCALE), "#080a0e")
         draw = ImageDraw.Draw(image)
-        draw.ellipse(_box(15, 14, 67, 66), fill="#141e29", outline="#233342", width=SCALE)
-        _stroke(draw, 37, START_ANGLE, _angle(REDLINE_RPM), "#354958", 1.7)
-        _stroke(draw, 37, _angle(REDLINE_RPM), _angle(MAX_RPM), "#984b46", 1.7)
-        for tick in range(19):
-            rpm = tick * 500
-            angle = _angle(rpm)
-            primary = tick % 2 == 0
-            color = ("#f78c79" if rpm >= REDLINE_RPM else "#b1c3cf") if primary else "#586976"
-            draw.line((_point(30.5 if primary else 33, angle), _point(34.5, angle)),
+        draw.ellipse(self._circle(self.radius - 11),
+                     fill="#19212b", outline="#394756", width=SCALE)
+        self._stroke(draw, self.start_angle, self._angle(REDLINE_RPM), "#546778", 1.7)
+        self._stroke(draw, self._angle(REDLINE_RPM), self._angle(MAX_RPM), "#b95350", 1.7)
+        for rpm in range(0, MAX_RPM + 1, 250 if self.native else 500):
+            angle = self._angle(rpm)
+            primary = rpm % 1000 == 0
+            if rpm >= REDLINE_RPM:
+                color = "#ffb6a9" if primary else "#c6817c"
+            else:
+                color = "#eef4fa" if primary else "#8497aa"
+            length = 6.5 if primary else (4 if rpm % 500 == 0 else 3.2)
+            draw.line((self._point(self.radius - length, angle), self._point(self.radius - 2.5, angle)),
                       fill=color, width=round((1 if primary else 0.7) * SCALE))
-        for rpm in (0, 3000, 6000, MAX_RPM):
-            draw.text(_point(27, _angle(rpm)), str(rpm // 1000), anchor="mm",
-                      font=_font(5.5), fill="#aebbc6")
-        draw.rounded_rectangle(_box(83, 20, 155, 63), radius=6 * SCALE,
-                               fill="#101a24", outline="#2f4354", width=SCALE)
-        draw.text(_box(90, 27), "RPM", fill="#a6b8c6", font=_font(7), anchor="lt")
+        for rpm in range(0, MAX_RPM + 1, 1000 if self.native else 3000):
+            draw.text(self._point(self.radius - 10, self._angle(rpm)), str(rpm // 1000),
+                      anchor="mm", font=_font(6.5 if self.native else 5.5),
+                      fill="#ffb6a9" if rpm >= REDLINE_RPM else "#f4f8fc")
         return image
 
-    def render(self, rpm, top_bounce=0, soft_blur=False):
+    def render(self, rpm, top_bounce=0, *, hud=False, fps=None):
         rpm = min(MAX_RPM, max(0, rpm))
         fraction = (rpm - LIFT_START_RPM) / (LIFT_END_RPM - LIFT_START_RPM)
         position = min(1, max(0, fraction)) * (len(self.poses) - 1)
@@ -206,20 +212,20 @@ class TachometerFace:
         character = pose.convert("RGBA")
         if top_bounce:
             _deform_top(character, top_bounce)
-        if soft_blur and position > 5:
-            mask = _soft_blur_mask(character.size, top_bounce)
-            opacity = min(1, (position - 5) / 1.25)
-            if opacity < 1:
-                mask = mask.point(lambda alpha: round(alpha * opacity))
-            character.paste(character.filter(ImageFilter.GaussianBlur(1.6 * SCALE)), mask=mask)
-        image.alpha_composite(character, (CENTER_X * SCALE - pose.width // 2, 14 * SCALE))
+        space = self.height * SCALE - pose.height
+        top = space - 2 * SCALE if self.native else space // 2
+        image.alpha_composite(character, (self.center_x * SCALE - pose.width // 2, top))
         draw = ImageDraw.Draw(image)
-        angle = _angle(rpm)
+        angle = self._angle(rpm)
         color = RED if rpm >= REDLINE_RPM else AMBER
-        _stroke(draw, 37, START_ANGLE, angle, color, 1.8)
-        draw.polygon((_point(38.3, angle - 2.6), _point(38.3, angle + 2.6),
-                      _point(31.5, angle)), fill=color)
-        draw.text(_box(149, 38), str(round(rpm)), fill=color, font=_font(21), anchor="rt")
-        draw.line((_box(90, 58), _box(148, 58)), fill="#344659", width=SCALE)
-        draw.line((_box(90, 58), _box(90 + 58 * rpm / MAX_RPM, 58)), fill=color, width=SCALE)
-        return image.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS).convert("RGB")
+        self._stroke(draw, self.start_angle, angle, color, 1.8)
+        draw.polygon((self._point(self.radius + 1.3, angle - 2.6),
+                      self._point(self.radius + 1.3, angle + 2.6),
+                      self._point(self.radius - 5.5, angle)), fill=color)
+        if hud:
+            text_y = self.height - 10
+            fps_label = "-- FPS" if fps is None else f"{fps} FPS"
+            draw.text(_box(3, text_y), fps_label, fill="#edf3fa", font=_font(8), anchor="lt")
+            draw.text(_box(WIDTH - 3, text_y), f"{round(rpm)} RPM",
+                      fill=color, font=_font(8), anchor="rt")
+        return image.resize((WIDTH, self.height), Image.Resampling.LANCZOS).convert("RGB")

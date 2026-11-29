@@ -178,14 +178,20 @@ void graphics_line_aa(canvas_t *canvas, float x0, float y0, float x1, float y1, 
     }
 }
 
+static const uint8_t *glyph(char character)
+{
+    unsigned ch = (unsigned char)character;
+    if (ch >= 'a' && ch <= 'z') { ch -= 'a' - 'A'; }
+    if (ch < ' ' || ch > 'Z') { ch = ' '; }
+    return font[ch - ' '];
+}
+
 void graphics_text(canvas_t *canvas, int x, int y, const char *text, uint16_t color)
 {
     for (; *text != '\0'; ++text, x += 6) {
-        unsigned ch = (unsigned char)*text;
-        if (ch >= 'a' && ch <= 'z') { ch -= 'a' - 'A'; }
-        if (ch < ' ' || ch > 'Z') { ch = ' '; }
+        const uint8_t *columns = glyph(*text);
         for (int col = 0; col < 5; ++col) {
-            const uint8_t bits = font[ch - ' '][col];
+            const uint8_t bits = columns[col];
             for (int row = 0; row < 7; ++row) {
                 if ((bits & (1U << row)) != 0U) {
                     graphics_pixel(canvas, x + col, y + row, color);
@@ -194,3 +200,23 @@ void graphics_text(canvas_t *canvas, int x, int y, const char *text, uint16_t co
         }
     }
 }
+
+#ifdef LCD_TACHOMETER_RGB666
+void graphics_text_rgb666(display_rgb666_t *pixels, int x, int y, const char *text,
+                          display_rgb666_t color)
+{
+    for (; *text != '\0'; ++text, x += 6) {
+        const uint8_t *columns = glyph(*text);
+        for (int col = 0; col < 5; ++col) {
+            const int px = x + col;
+            if ((unsigned)px >= DISPLAY_WIDTH) { continue; }
+            for (int row = 0; row < 7; ++row) {
+                const int py = y + row;
+                if ((unsigned)py < DISPLAY_HEIGHT && (columns[col] & (1U << row)) != 0U) {
+                    pixels[py * DISPLAY_WIDTH + px] = color;
+                }
+            }
+        }
+    }
+}
+#endif

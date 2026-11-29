@@ -1,0 +1,7 @@
+.section .rodata.tachometer_asset,"a",%progbits
+.balign 4
+.global tachometer_asset
+.type tachometer_asset, %object
+tachometer_asset:
+    .incbin "@TACHOMETER_ASSET@"
+.size tachometer_asset, . - tachometer_asset

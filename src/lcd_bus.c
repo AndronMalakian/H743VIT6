@@ -47,7 +47,7 @@
 #define LCD_BL ONBOARD_BL
 #endif
 
-#if LCD_SPI_MHZ == 60
+#if LCD_SPI_MHZ >= 60
 #define SPI_BAUD_PRESCALER 0U
 #elif LCD_SPI_MHZ == 30
 #define SPI_BAUD_PRESCALER 1U
@@ -55,6 +55,21 @@
 #define SPI_BAUD_PRESCALER 2U
 #else
 #error "Unsupported LCD_SPI_MHZ"
+#endif
+#ifdef LCD_EXTERNAL
+/* Give commands some extra margin on header wires. Pixel DMA stays at full speed. */
+#if LCD_SPI_MHZ > 60
+#define SPI_COMMAND_PRESCALER 5U /* PLL2Q / 64 */
+#else
+#define SPI_COMMAND_PRESCALER 4U /* 120 MHz / 32 */
+#endif
+#else
+#define SPI_COMMAND_PRESCALER SPI_BAUD_PRESCALER
+#endif
+#if defined(LCD_EXTERNAL) && LCD_SPI_MHZ == 15
+#define SPI_GPIO_SPEED GPIO_OSPEED_25MHZ
+#else
+#define SPI_GPIO_SPEED GPIO_OSPEED_100MHZ
 #endif
 
 static bool dma_active;
@@ -106,11 +121,10 @@ static bool transfer(const void *data, uint16_t count, bool words)
         return true;
     }
     const uint32_t started_ms = board_millis();
-    /* Disable between transactions; EOT is required before changing DC/CS.
-     * APB kernel 120 MHz /2, /4 or /8. SPI4 accepts up to 16-bit words.
-     */
+    /* Disable between transactions; EOT is required before changing DC/CS. */
+    const unsigned prescaler = words ? SPI_BAUD_PRESCALER : SPI_COMMAND_PRESCALER;
     H7_SPI_CR1 = CR1_SSI;
-    H7_SPI_CFG1 = (SPI_BAUD_PRESCALER << 28) | (words ? 15U : 7U);
+    H7_SPI_CFG1 = (prescaler << 28) | (words ? 15U : 7U);
     H7_SPI_IFCR = IFCR_CLEAR;
     H7_SPI_CR2 = count;
     H7_SPI_CR1 = CR1_SSI | CR1_SPE;
@@ -143,9 +157,10 @@ void lcd_bus_init(void)
     gpio_mode_setup(GPIOE, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE,
                     ONBOARD_CS | ONBOARD_BL | LCD_RST);
 #endif
-    gpio_set(GPIOE, LCD_CS | LCD_DC | LCD_BL);
+    gpio_set(GPIOE, LCD_CS | LCD_DC);
+    lcd_bus_backlight(false); /* Set the inactive latch before enabling the output. */
     gpio_mode_setup(GPIOE, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, LCD_CS | LCD_DC | LCD_BL);
-    gpio_set_output_options(GPIOE, GPIO_OTYPE_PP, GPIO_OSPEED_100MHZ,
+    gpio_set_output_options(GPIOE, GPIO_OTYPE_PP, SPI_GPIO_SPEED,
                             LCD_CS | LCD_DC | LCD_BL | GPIO12 | GPIO14);
     gpio_mode_setup(GPIOE, GPIO_MODE_AF, GPIO_PUPD_NONE, GPIO12 | GPIO14);
     gpio_set_af(GPIOE, GPIO_AF5, GPIO12 | GPIO14);
@@ -158,6 +173,9 @@ void lcd_bus_init(void)
 
     /* APB clock source, 120 MHz after board_init(). */
     RCC_D2CCIP1R &= ~(RCC_D2CCIP1R_SPI45SEL_MASK << RCC_D2CCIP1R_SPI45SEL_SHIFT);
+#if LCD_SPI_MHZ > 60
+    RCC_D2CCIP1R |= RCC_D2CCIP1R_SPI45SEL_PLL2Q << RCC_D2CCIP1R_SPI45SEL_SHIFT;
+#endif
     rcc_periph_clock_enable(RCC_SPI4);
     rcc_periph_reset_pulse(RST_SPI4);
     H7_SPI_CR1 = CR1_SSI;
@@ -167,8 +185,6 @@ void lcd_bus_init(void)
     dma_stream_reset(DMA2, DMA_STREAM0);
     dma_set_transfer_mode(DMA2, DMA_STREAM0, DMA_SxCR_DIR_MEM_TO_PERIPHERAL);
     dma_set_priority(DMA2, DMA_STREAM0, DMA_SxCR_PL_HIGH);
-    dma_set_memory_size(DMA2, DMA_STREAM0, DMA_SxCR_MSIZE_16BIT);
-    dma_set_peripheral_size(DMA2, DMA_STREAM0, DMA_SxCR_PSIZE_16BIT);
     dma_enable_memory_increment_mode(DMA2, DMA_STREAM0);
     /* FIFO decouples burst SRAM reads from single peripheral requests. */
     dma_enable_fifo_mode(DMA2, DMA_STREAM0);
@@ -196,9 +212,14 @@ bool lcd_bus_command(uint8_t command, const uint8_t *parameters, uint16_t count)
 
 void lcd_bus_backlight(bool enabled)
 {
-    /* Both WeAct panels use a P-channel backlight MOSFET, active low. */
-    if (enabled) { gpio_clear(GPIOE, LCD_BL); }
-    else { gpio_set(GPIOE, LCD_BL); }
+#ifdef LCD_EXTERNAL_BL_ACTIVE_HIGH
+    const bool high = enabled;
+#else
+    /* The WeAct backlight uses a P-channel MOSFET. */
+    const bool high = !enabled;
+#endif
+    if (high) { gpio_set(GPIOE, LCD_BL); }
+    else { gpio_clear(GPIOE, LCD_BL); }
 }
 
 bool lcd_bus_pixels(const uint16_t *pixels, uint16_t count)
@@ -212,17 +233,19 @@ bool lcd_bus_pixels(const uint16_t *pixels, uint16_t count)
     return ok;
 }
 
-bool lcd_bus_pixels_async(const uint16_t *pixels, uint16_t count)
+static bool pixels_async(const void *pixels, uint16_t count, bool words)
 {
     const uintptr_t address = (uintptr_t)pixels;
     /* DTCM cannot be read by DMA2. Restrict the API to the SRAM1 pool that
      * board_init() enables, including a bounds and alignment check.
      */
     if (dma_active || count == 0U || (address & 7U) != 0U ||
-        address < 0x30000000U || address > 0x30020000U - count * 2U) {
+        address < 0x30000000U || address > 0x30020000U - count * (words ? 2U : 1U)) {
         return false;
     }
     __asm__ volatile ("dmb" ::: "memory");
+    dma_set_memory_size(DMA2, DMA_STREAM0, words ? DMA_SxCR_MSIZE_16BIT : DMA_SxCR_MSIZE_8BIT);
+    dma_set_peripheral_size(DMA2, DMA_STREAM0, words ? DMA_SxCR_PSIZE_16BIT : DMA_SxCR_PSIZE_8BIT);
     dma_set_memory_address(DMA2, DMA_STREAM0, (uint32_t)address);
     dma_set_number_of_data(DMA2, DMA_STREAM0, count);
     dma_clear_interrupt_flags(DMA2, DMA_STREAM0,
@@ -230,7 +253,7 @@ bool lcd_bus_pixels_async(const uint16_t *pixels, uint16_t count)
     gpio_clear(GPIOE, LCD_CS);
     gpio_set(GPIOE, LCD_DC);
     H7_SPI_CR1 = CR1_SSI;
-    H7_SPI_CFG1 = (SPI_BAUD_PRESCALER << 28) | 15U;
+    H7_SPI_CFG1 = (SPI_BAUD_PRESCALER << 28) | (words ? 15U : 7U);
     H7_SPI_IFCR = IFCR_CLEAR;
     H7_SPI_CR2 = count;
     dma_started_ms = board_millis();
@@ -242,3 +265,15 @@ bool lcd_bus_pixels_async(const uint16_t *pixels, uint16_t count)
     H7_SPI_CR1 |= CR1_CSTART;
     return true;
 }
+
+bool lcd_bus_pixels_async(const uint16_t *pixels, uint16_t count)
+{
+    return pixels_async(pixels, count, true);
+}
+
+#ifdef LCD_EXTERNAL
+bool lcd_bus_pixel_bytes_async(const void *pixels, uint16_t count)
+{
+    return pixels_async(pixels, count, false);
+}
+#endif

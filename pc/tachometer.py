@@ -9,7 +9,7 @@ from gi.repository import Gdk, GLib, Gtk
 from PIL import Image
 
 from tachometer_face import IDLE_RPM, MAX_RPM, RpmMotion, TachometerFace, demo_rpm
-from video_link import HEIGHT, WIDTH, Link, deltas, ports, quantize
+from video_link import HEIGHT, NATIVE_HEIGHT, WIDTH, Link, deltas, pack_native, ports, quantize
 
 FPS = 60
 PREVIEW_SCALE = 4
@@ -24,19 +24,25 @@ scale highlight { background: #d99052; }
 """
 
 
-def transmit(port, latest, stop, report):
+def display_format(port):
+    product = port.product if port else None
+    native_rates = {"H743 Video Display 160x128/30": 30, "H743 Video Display 160x128/60": 60}
+    return (NATIVE_HEIGHT, native_rates[product]) if product in native_rates else (HEIGHT, FPS)
+
+
+def transmit(port, latest, stop, report, *, fps=FPS, native=False):
     """Send the most recent UI frame at the same pace as the USB receiver."""
     with Link(port) as link:
         base = link.handshake()
         count = 0
-        period = 1 / FPS
+        period = 1 / fps
         deadline = time.monotonic()
         while not stop.wait(max(0, deadline - time.monotonic())):
             now = time.monotonic()
             payload = latest()
             if payload is None:
                 break
-            status = link.write(count, FPS, payload)
+            status = link.write(count, fps, payload, native=native)
             count += 1
             report(count, deltas(status, base))
             # A stalled host resumes at one frame per period.
@@ -50,6 +56,9 @@ class Tachometer(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="local.weact.H743Tachometer")
         self.face = TachometerFace()
+        self.fps = FPS
+        self.display_fps = None
+        self.fps_sample = None
         self.motion = RpmMotion()
         self.payload = None
         self.preview_state = None
@@ -84,7 +93,7 @@ class Tachometer(Gtk.Application):
         top.append(title)
         self.device = Gtk.DropDown()
         self.device.set_tooltip_text("USB-плата")
-        self.device.connect("notify::selected", self.update_buttons)
+        self.device.connect("notify::selected", self.select_device)
         top.append(self.device)
         self.refresh_button = Gtk.Button(icon_name="view-refresh-symbolic")
         self.refresh_button.set_tooltip_text("Обновить список USB-плат")
@@ -118,10 +127,6 @@ class Tachometer(Gtk.Application):
         self.auto = Gtk.ToggleButton(label="Автопрогон")
         self.auto.connect("toggled", self.toggle_demo)
         actions.append(self.auto)
-        self.soft_blur = Gtk.CheckButton(label="Размытие")
-        self.soft_blur.set_tooltip_text("Мягкое размытие в области топа")
-        self.soft_blur.set_active(True)
-        actions.append(self.soft_blur)
         self.status = Gtk.Label(xalign=0, hexpand=True, wrap=True, max_width_chars=44)
         self.status.add_css_class("status")
         actions.append(self.status)
@@ -139,10 +144,24 @@ class Tachometer(Gtk.Application):
 
     def refresh(self, *_):
         self.devices = ports()
-        names = [f"H743 · {port.device}" for port in self.devices]
+        names = [f"H743 · {WIDTH}×{display_format(port)[0]} · {port.device}"
+                 for port in self.devices]
         self.device.set_model(Gtk.StringList.new(names or ["USB-плата не найдена"]))
         self.device.set_selected(0)
         self.status.set_label("Готов к выводу по USB" if names else "Предпросмотр на ПК")
+        self.select_device()
+
+    def select_device(self, *_):
+        if not hasattr(self, "picture"):
+            return
+        selected = self.device.get_selected()
+        port = self.devices[selected] if selected < len(self.devices) else None
+        height, self.fps = display_format(port)
+        if height != self.face.height:
+            self.face = TachometerFace(height=height)
+            self.picture.set_size_request(WIDTH * PREVIEW_SCALE, height * PREVIEW_SCALE)
+            self.preview_state = None
+            self.update()
         self.update_buttons()
 
     def update_buttons(self, *_):
@@ -170,12 +189,17 @@ class Tachometer(Gtk.Application):
         rpm = self.motion.advance(target, now - self.last_tick)
         self.last_tick = now
         self.target_label.set_label(f"{target:,.0f}".replace(",", " ") + " об/мин")
-        state = rpm, self.motion.top_bounce, self.soft_blur.get_active()
+        fps = self.display_fps if self.worker else self.fps
+        state = rpm, self.motion.top_bounce, fps
         if state != self.preview_state:
             self.preview_state = state
-            self.payload, realized = quantize(self.face.render(*state).tobytes())
-            size = (WIDTH * PREVIEW_SCALE, HEIGHT * PREVIEW_SCALE)
-            image = Image.frombytes("RGB", (WIDTH, HEIGHT), realized).resize(size, Image.Resampling.NEAREST)
+            height = self.face.height
+            image = self.face.render(rpm, self.motion.top_bounce, hud=True, fps=fps)
+            payload, realized = quantize(image.tobytes(),
+                                         height=height, dither=Image.Dither.NONE, palette=self.face.palette)
+            self.payload = pack_native(payload) if self.face.native else payload
+            size = (WIDTH * PREVIEW_SCALE, height * PREVIEW_SCALE)
+            image = Image.frombytes("RGB", (WIDTH, height), realized).resize(size, Image.Resampling.NEAREST)
             texture = Gdk.MemoryTexture.new(*size, Gdk.MemoryFormat.R8G8B8,
                                             GLib.Bytes.new(image.tobytes()), size[0] * 3)
             self.picture.set_paintable(texture)
@@ -187,6 +211,8 @@ class Tachometer(Gtk.Application):
             self.status.set_label("Останавливаю USB…")
         elif self.device.get_selected() < len(self.devices):
             port = self.devices[self.device.get_selected()].device
+            self.display_fps = None
+            self.fps_sample = None
             self.stop.clear()
             self.status.set_label("Открываю USB-порт…")
             self.worker = threading.Thread(target=self.send, args=(port,), daemon=True)
@@ -199,7 +225,8 @@ class Tachometer(Gtk.Application):
                 GLib.idle_add(self.report, stats)
 
         try:
-            sent, stats = transmit(port, lambda: self.payload, self.stop, report)
+            sent, stats = transmit(port, lambda: self.payload, self.stop, report,
+                                   fps=self.fps, native=self.face.native)
             message = f"Показано {stats['shown']} из {sent} кадров"
         except (OSError, RuntimeError) as error:
             message = f"Ошибка USB. {error}"
@@ -207,8 +234,16 @@ class Tachometer(Gtk.Application):
 
     def report(self, stats):
         if self.worker and not self.stop.is_set():
+            sample = time.monotonic(), stats["shown"]
+            if self.fps_sample is None and sample[1] > 0:
+                self.fps_sample = sample
+            elif self.fps_sample is not None:
+                elapsed = sample[0] - self.fps_sample[0]
+                if elapsed >= 0.9:
+                    self.display_fps = round((sample[1] - self.fps_sample[1]) / elapsed)
+                    self.fps_sample = sample
             loss = stats["dropped"] + stats["corrupt"]
-            self.status.set_label(f"USB · 60 FPS · показано {stats['shown']} · потери {loss}")
+            self.status.set_label(f"USB · {self.fps} FPS · показано {stats['shown']} · потери {loss}")
         return GLib.SOURCE_REMOVE
 
     def finished(self, message):

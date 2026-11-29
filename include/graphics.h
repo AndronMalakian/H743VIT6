@@ -21,5 +21,9 @@ void graphics_line(canvas_t *canvas, int x0, int y0, int x1, int y1, uint16_t co
 void graphics_point_aa(canvas_t *canvas, float x, float y, uint16_t color);
 void graphics_line_aa(canvas_t *canvas, float x0, float y0, float x1, float y1, uint16_t color);
 void graphics_text(canvas_t *canvas, int x, int y, const char *text, uint16_t color);
+#ifdef LCD_TACHOMETER_RGB666
+void graphics_text_rgb666(display_rgb666_t *pixels, int x, int y, const char *text,
+                          display_rgb666_t color);
+#endif
 
 #endif
