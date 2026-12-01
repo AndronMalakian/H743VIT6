@@ -195,7 +195,7 @@ class TachometerFace:
                       fill="#ffb6a9" if rpm >= REDLINE_RPM else "#f4f8fc")
         return image
 
-    def render(self, rpm, top_bounce=0, *, hud=False, fps=None):
+    def render(self, rpm, top_bounce=0, *, hud=False, fps=None, output_size=None, show_fps=True):
         rpm = min(MAX_RPM, max(0, rpm))
         fraction = (rpm - LIFT_START_RPM) / (LIFT_END_RPM - LIFT_START_RPM)
         position = min(1, max(0, fraction)) * (len(self.poses) - 1)
@@ -224,8 +224,9 @@ class TachometerFace:
                       self._point(self.radius - 5.5, angle)), fill=color)
         if hud:
             text_y = self.height - 10
-            fps_label = "-- FPS" if fps is None else f"{fps} FPS"
-            draw.text(_box(3, text_y), fps_label, fill="#edf3fa", font=_font(8), anchor="lt")
+            if show_fps:
+                fps_label = "-- FPS" if fps is None else f"{fps} FPS"
+                draw.text(_box(3, text_y), fps_label, fill="#edf3fa", font=_font(8), anchor="lt")
             draw.text(_box(WIDTH - 3, text_y), f"{round(rpm)} RPM",
                       fill=color, font=_font(8), anchor="rt")
-        return image.resize((WIDTH, self.height), Image.Resampling.LANCZOS).convert("RGB")
+        return image.resize(output_size or (WIDTH, self.height), Image.Resampling.LANCZOS).convert("RGB")

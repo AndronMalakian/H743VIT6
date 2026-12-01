@@ -5,6 +5,7 @@ MEMORY
     ram (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
     dma_ram (rw) : ORIGIN = 0x30000000, LENGTH = 128K
     sram2 (rw) : ORIGIN = 0x30020000, LENGTH = 128K
+    axi_ram (rw) : ORIGIN = 0x24000000, LENGTH = 512K
 }
 
 INCLUDE cortex-m-generic.ld
@@ -21,6 +22,9 @@ SECTIONS
     .sram2 (NOLOAD) : ALIGN(32) {
         *(.sram2*)
     } >sram2
+    .axi_buffers (NOLOAD) : ALIGN(32) {
+        *(.axi_buffers*)
+    } >axi_ram
 }
 
 /* Keep at least 4 KiB free for the stack. No heap is used by the example. */

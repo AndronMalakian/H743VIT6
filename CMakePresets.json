@@ -60,6 +60,20 @@
       "cacheVariables": { "LCD_SPI_MHZ": "60" }
     },
     {
+      "name": "ili9488-tachometer-hd",
+      "displayName": "STM32H743 native-resolution ILI9488 tachometer",
+      "inherits": "ili9488-tachometer-60",
+      "binaryDir": "${sourceDir}/build/ili9488-tachometer-hd",
+      "cacheVariables": { "LCD_ILI9488_TACHOMETER_HD": true }
+    },
+    {
+      "name": "ili9488-tachometer-hd-75",
+      "displayName": "STM32H743 native-resolution ILI9488 tachometer at 75 MHz",
+      "inherits": "ili9488-tachometer-hd",
+      "binaryDir": "${sourceDir}/build/ili9488-tachometer-hd-75",
+      "cacheVariables": { "LCD_SPI_MHZ": "75" }
+    },
+    {
       "name": "external-blue-rgb666",
       "displayName": "STM32H743 blue ST7735S RGB666",
       "inherits": "external-blue",
@@ -83,6 +97,10 @@
     { "name": "flash-ili9488-tachometer", "configurePreset": "ili9488-tachometer", "targets": ["flash"] },
     { "name": "ili9488-tachometer-60", "configurePreset": "ili9488-tachometer-60" },
     { "name": "flash-ili9488-tachometer-60", "configurePreset": "ili9488-tachometer-60", "targets": ["flash"] },
+    { "name": "ili9488-tachometer-hd", "configurePreset": "ili9488-tachometer-hd" },
+    { "name": "flash-ili9488-tachometer-hd", "configurePreset": "ili9488-tachometer-hd", "targets": ["flash"] },
+    { "name": "ili9488-tachometer-hd-75", "configurePreset": "ili9488-tachometer-hd-75" },
+    { "name": "flash-ili9488-tachometer-hd-75", "configurePreset": "ili9488-tachometer-hd-75", "targets": ["flash"] },
     { "name": "flash", "configurePreset": "debug", "targets": ["flash"] },
     { "name": "flash-release", "configurePreset": "release", "targets": ["flash"] },
     { "name": "debug-server", "configurePreset": "debug", "targets": ["debug-server"] },
