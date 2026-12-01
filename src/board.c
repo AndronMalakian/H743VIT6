@@ -27,7 +27,7 @@ static void clock_setup(void)
         .hse_frequency = 25000000U,
         /* 25 / 5 * 192 = 960 MHz VCO, P /2 = 480 MHz, Q /20 = 48 MHz. */
         .pll1 = {.divm = 5, .divn = 192, .divp = 2, .divq = 20, .divr = 2},
-#if LCD_SPI_MHZ > 60
+#if defined(LCD_SPI4_USE_PLL2Q) || (defined(LCD_SPI_MHZ) && LCD_SPI_MHZ > 60)
         /* HSE /5, VCO at eight times SCK, PLL2Q /4, then SPI4 /2. */
         .pll2 = {.divm = 5, .divn = LCD_SPI_MHZ * 8 / 5, .divq = 4},
 #endif

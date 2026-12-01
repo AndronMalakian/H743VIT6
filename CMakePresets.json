@@ -32,6 +32,34 @@
       "cacheVariables": { "LCD_EXTERNAL_BL_ACTIVE_HIGH": true }
     },
     {
+      "name": "ili9488-spi",
+      "displayName": "STM32H743 3.5-inch ILI9488 SPI test",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/ili9488-spi",
+      "cacheVariables": { "LCD_PANEL": "ili9488-spi" }
+    },
+    {
+      "name": "ili9488-animation",
+      "displayName": "STM32H743 3.5-inch ILI9488 SPI animation",
+      "inherits": "ili9488-spi",
+      "binaryDir": "${sourceDir}/build/ili9488-animation",
+      "cacheVariables": { "LCD_ILI9488_ANIMATION": true, "LCD_SPI_MHZ": "15" }
+    },
+    {
+      "name": "ili9488-tachometer",
+      "displayName": "STM32H743 3.5-inch ILI9488 SPI tachometer",
+      "inherits": "ili9488-spi",
+      "binaryDir": "${sourceDir}/build/ili9488-tachometer",
+      "cacheVariables": { "LCD_ILI9488_TACHOMETER": true, "LCD_SPI_MHZ": "15" }
+    },
+    {
+      "name": "ili9488-tachometer-60",
+      "displayName": "STM32H743 ILI9488 tachometer at 60 MHz",
+      "inherits": "ili9488-tachometer",
+      "binaryDir": "${sourceDir}/build/ili9488-tachometer-60",
+      "cacheVariables": { "LCD_SPI_MHZ": "60" }
+    },
+    {
       "name": "external-blue-rgb666",
       "displayName": "STM32H743 blue ST7735S RGB666",
       "inherits": "external-blue",
@@ -47,6 +75,14 @@
     { "name": "external-blue", "configurePreset": "external-blue" },
     { "name": "flash-external-blue", "configurePreset": "external-blue", "targets": ["flash"] },
     { "name": "external-blue-rgb666", "configurePreset": "external-blue-rgb666" },
+    { "name": "ili9488-spi", "configurePreset": "ili9488-spi" },
+    { "name": "flash-ili9488-spi", "configurePreset": "ili9488-spi", "targets": ["flash"] },
+    { "name": "ili9488-animation", "configurePreset": "ili9488-animation" },
+    { "name": "flash-ili9488-animation", "configurePreset": "ili9488-animation", "targets": ["flash"] },
+    { "name": "ili9488-tachometer", "configurePreset": "ili9488-tachometer" },
+    { "name": "flash-ili9488-tachometer", "configurePreset": "ili9488-tachometer", "targets": ["flash"] },
+    { "name": "ili9488-tachometer-60", "configurePreset": "ili9488-tachometer-60" },
+    { "name": "flash-ili9488-tachometer-60", "configurePreset": "ili9488-tachometer-60", "targets": ["flash"] },
     { "name": "flash", "configurePreset": "debug", "targets": ["flash"] },
     { "name": "flash-release", "configurePreset": "release", "targets": ["flash"] },
     { "name": "debug-server", "configurePreset": "debug", "targets": ["debug-server"] },

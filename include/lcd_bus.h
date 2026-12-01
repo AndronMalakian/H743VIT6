@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Board-specific SPI4 transport. Only display.c should use this interface. */
+/* Board-specific SPI4 transport for the LCD drivers. */
 void lcd_bus_init(void);
 void lcd_bus_backlight(bool enabled);
 bool lcd_bus_command(uint8_t command, const uint8_t *parameters, uint16_t count);

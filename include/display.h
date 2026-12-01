@@ -5,7 +5,10 @@
 #include <stdint.h>
 
 #define DISPLAY_WIDTH 160
-#ifdef LCD_EXTERNAL
+#ifdef LCD_ILI9488_ANIMATION
+/* Logical canvas for 3x scaling to the ILI9488 with one border row per edge. */
+#define DISPLAY_HEIGHT 106
+#elif defined(LCD_EXTERNAL)
 #define DISPLAY_HEIGHT 128
 #else
 #define DISPLAY_HEIGHT 80

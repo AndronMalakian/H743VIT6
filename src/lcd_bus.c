@@ -47,6 +47,23 @@
 #define LCD_BL ONBOARD_BL
 #endif
 
+#ifdef LCD_ILI9488
+#if defined(LCD_ILI9488_SPI_DIV2)
+#define SPI_BAUD_PRESCALER 0U /* 120 or 150 MHz PLL2Q, divided by 2. */
+#define SPI_GPIO_SPEED GPIO_OSPEED_100MHZ
+#elif defined(LCD_ILI9488_SPI_DIV16)
+#define SPI_BAUD_PRESCALER 3U /* 120 MHz / 16 */
+#define SPI_GPIO_SPEED GPIO_OSPEED_25MHZ
+#else
+#define SPI_BAUD_PRESCALER 2U /* 120 MHz / 8 */
+#define SPI_GPIO_SPEED GPIO_OSPEED_25MHZ
+#endif
+#if defined(LCD_SPI_MHZ) && LCD_SPI_MHZ > 60
+#define SPI_COMMAND_PRESCALER 5U /* 150 MHz / 64 */
+#else
+#define SPI_COMMAND_PRESCALER 4U /* 120 MHz / 32 */
+#endif
+#else
 #if LCD_SPI_MHZ >= 60
 #define SPI_BAUD_PRESCALER 0U
 #elif LCD_SPI_MHZ == 30
@@ -70,6 +87,7 @@
 #define SPI_GPIO_SPEED GPIO_OSPEED_25MHZ
 #else
 #define SPI_GPIO_SPEED GPIO_OSPEED_100MHZ
+#endif
 #endif
 
 static bool dma_active;
@@ -173,7 +191,7 @@ void lcd_bus_init(void)
 
     /* APB clock source, 120 MHz after board_init(). */
     RCC_D2CCIP1R &= ~(RCC_D2CCIP1R_SPI45SEL_MASK << RCC_D2CCIP1R_SPI45SEL_SHIFT);
-#if LCD_SPI_MHZ > 60
+#if defined(LCD_SPI4_USE_PLL2Q) || (defined(LCD_SPI_MHZ) && LCD_SPI_MHZ > 60)
     RCC_D2CCIP1R |= RCC_D2CCIP1R_SPI45SEL_PLL2Q << RCC_D2CCIP1R_SPI45SEL_SHIFT;
 #endif
     rcc_periph_clock_enable(RCC_SPI4);
